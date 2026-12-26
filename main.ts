@@ -9,11 +9,13 @@
 //     under 35) and the latest close ticks up versus the bar before, the
 //     position is raised toward a volatility-scaled target near 22% of
 //     equity (never past the 25% per-symbol weight cap), in stages: the
-//     first dip buy only reaches 60% of that target, and the full target
+//     first dip buy only reaches 40% of that target, and the full target
 //     is only used once the symbol is deeper oversold (z-score at or under
-//     -1.8). Scaling in this way keeps a first, possibly early, oversold
+//     -1.6). Scaling in this way keeps a first, possibly early, oversold
 //     signal from committing the whole sleeve before the move has actually
-//     stretched, while still averaging down if it does. Buying weakness
+//     stretched, while still averaging down promptly if it does: the
+//     first bite is small, but a genuinely stretched reading is not left
+//     underweight waiting for an extreme that may never print. Buying weakness
 //     with a first up-tick as confirmation, instead of chasing strength,
 //     is the edge this bot is built on: hourly crypto moves overextend and
 //     partly revert far more often than they trend cleanly for days.
@@ -38,10 +40,10 @@ import { BPS, runBars, type Bar, type BuyInput, type OrderInput, type SellInput 
 
 const CORE_WEIGHT = 0.02;
 const DIP_TARGET = 0.22;
-const DIP_FIRST_FRAC = 0.6; // first dip buy reaches only 60% of the target
+const DIP_FIRST_FRAC = 0.4; // first dip buy reaches only 40% of the target
 const Z_BARS = 20;
 const Z_ENTRY = -1.5;
-const Z_DEEP = -1.8; // full dip target only once this deep oversold
+const Z_DEEP = -1.6; // full dip target once this deep oversold
 const Z_EXIT = 1.5;
 const RSI_BARS = 14;
 const RSI_ENTRY = 35;
