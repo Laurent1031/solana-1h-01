@@ -8,13 +8,20 @@
 //     1.5 standard deviations under its 20-bar mean AND Wilder RSI(14) at or
 //     under 35) and the latest close ticks up versus the bar before, the
 //     position is raised toward a volatility-scaled target near 22% of
-//     equity (never past the 25% per-symbol weight cap). Buying weakness
+//     equity (never past the 25% per-symbol weight cap), in stages: the
+//     first dip buy only reaches 60% of that target, and the full target
+//     is only used once the symbol is deeper oversold (z-score at or under
+//     -1.8). Scaling in this way keeps a first, possibly early, oversold
+//     signal from committing the whole sleeve before the move has actually
+//     stretched, while still averaging down if it does. Buying weakness
 //     with a first up-tick as confirmation, instead of chasing strength,
 //     is the edge this bot is built on: hourly crypto moves overextend and
 //     partly revert far more often than they trend cleanly for days.
-//   - Trim: when a position is overbought (z-score at or over +1.2, or RSI
-//     at or over 65) and worth materially more than core size, it is sold
-//     back down to core size, banking the reversion.
+//   - Trim: when a position is overbought (z-score at or over +1.5, the
+//     mirror of the entry band, or RSI at or over 65) and worth more than
+//     core size, it is sold back down to core size, banking the reversion.
+//     The wider exit band lets a reversion run to a full oversold-to-
+//     overbought swing instead of cutting it at the first sign of strength.
 //   - Hard stop: a position worth 12% under its cost is sold entirely and
 //     left alone for 12 bars, so a genuine crash cannot drag the book past
 //     the drawdown guardrail; the core re-buy then re-establishes exposure
@@ -31,16 +38,18 @@ import { BPS, runBars, type Bar, type BuyInput, type OrderInput, type SellInput 
 
 const CORE_WEIGHT = 0.02;
 const DIP_TARGET = 0.22;
+const DIP_FIRST_FRAC = 0.6; // first dip buy reaches only 60% of the target
 const Z_BARS = 20;
 const Z_ENTRY = -1.5;
-const Z_EXIT = 1.2;
+const Z_DEEP = -1.8; // full dip target only once this deep oversold
+const Z_EXIT = 1.5;
 const RSI_BARS = 14;
 const RSI_ENTRY = 35;
 const RSI_EXIT = 65;
 const STOP_LOSS = 0.88; // sell all at -12% versus cost (fees included in cost)
 const COOLDOWN_BARS = 12;
 const REBUY_EVERY_BARS = 6;
-const TRIM_ABOVE_CORE = 1.3; // only trim when worth 30%+ over core size
+const TRIM_ABOVE_CORE = 1.1; // only trim when worth 10%+ over core size
 const MIN_TRADE = 50_000_000n; // 50 USDC in micro-units; smaller adjustments are fee fodder
 const MAX_SLIPPAGE_BPS = 150;
 const GUARDRAIL_TRADES = 10; // stay comfortably above the 8-trade minimum
@@ -56,6 +65,7 @@ interface Series {
   seedCount: number;
   prevClose: number | null;
   stoppedAt: number; // seq of the last hard-stop exit, -1 if none
+  dipBuys: number; // dip-sleeve buys placed for the current position episode
 }
 
 const series = new Map<string, Series>();
@@ -65,7 +75,7 @@ let filledTrades = 0;
 function getSeries(symbol: string): Series {
   let s = series.get(symbol);
   if (s === undefined) {
-    s = { closes: [], avgGain: null, avgLoss: null, seedGain: 0, seedLoss: 0, seedCount: 0, prevClose: null, stoppedAt: -1 };
+    s = { closes: [], avgGain: null, avgLoss: null, seedGain: 0, seedLoss: 0, seedCount: 0, prevClose: null, stoppedAt: -1, dipBuys: 0 };
     series.set(symbol, s);
   }
   return s;
@@ -177,6 +187,7 @@ await runBars({
       const z = zScore(s);
       const r = rsi(s);
       const cooling = s.stoppedAt >= 0 && batch.seq - s.stoppedAt < COOLDOWN_BARS;
+      if (held === undefined) s.dipBuys = 0; // a flat symbol starts a fresh episode
 
       // Hard stop first: a broken position leaves entirely.
       if (held !== undefined && held.cost > 0n && value * 100n <= held.cost * BigInt(Math.round(STOP_LOSS * 100))) {
@@ -184,14 +195,20 @@ await runBars({
         continue;
       }
 
-      // Oversold with an up-tick: raise toward the dip target.
+      // Oversold with an up-tick: raise toward the dip target, in stages.
+      // The first dip buy of an episode, and any later one while the symbol
+      // is only moderately oversold, reaches just DIP_FIRST_FRAC of the
+      // target; the full target requires a deeper oversold reading, so the
+      // sleeve averages down into genuine stretch rather than committing
+      // everything to the first signal.
       const closes = s.closes;
       const tickedUp = closes.length >= 2 && closes[closes.length - 1] >= closes[closes.length - 2];
       if (!cooling && z !== null && r !== null && z <= Z_ENTRY && r <= RSI_ENTRY && tickedUp) {
         const volFactor = Math.min(1.15, Math.max(0.7, 0.007 / volatility(s)));
-        const targetWeight = Math.min(DIP_TARGET * volFactor, weightCap);
+        let targetWeight = Math.min(DIP_TARGET * volFactor, weightCap);
+        if (s.dipBuys === 0 || z > Z_DEEP) targetWeight *= DIP_FIRST_FRAC;
         const target = BigInt(Math.floor(Number(equity) * targetWeight));
-        if (target > value) buy(symbol, target - value);
+        if (target > value && buy(symbol, target - value)) s.dipBuys++;
         continue;
       }
 
